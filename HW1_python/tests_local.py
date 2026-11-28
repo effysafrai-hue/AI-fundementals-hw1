@@ -362,8 +362,14 @@ def test_step3_crosscheck():
     print("step 3 (cross-check model vs validator): %d comparisons, all agree" % total)
 
 
-def solve_counted(game):
-    """Build + solve one problem; also count expanded nodes (calls to _successors)."""
+def h_trivial(node):
+    """The Step 4 baseline heuristic, kept here for comparisons."""
+    return 0 if node.state[0] == -1 else 1
+
+
+def solve_counted(game, heuristic=None):
+    """Build + solve one problem; also count expanded nodes (calls to _successors).
+    heuristic=None means the problem's own p.h."""
     import time
     t0 = time.time()
     p = ex1.create_spiderman_problem(game)
@@ -374,16 +380,16 @@ def solve_counted(game):
         calls[0] += 1
         return real(state)
     p._successors = counted               # instance attribute shadows the method
-    node = ex1.astar_search(p, p.h)
+    node = ex1.astar_search(p, heuristic or p.h)
     plan = None if node is None else [n.action for n in node.path()[1:]]
     return p, node, plan, time.time() - t0, calls[0]
 
 
 def test_step4():
     known = {1: 5, 2: None, 3: 5}
-    print("problem | length | expanded |   time")
+    print("problem | length | expanded |   time      (h = 1 baseline)")
     for n, game in enumerate(non_comp_problems, 1):
-        p, node, plan, dt, expanded = solve_counted(game)
+        p, node, plan, dt, expanded = solve_counted(game, h_trivial)
         length = None if plan is None else len(plan)
         print("  %5d | %6s | %8d | %5.2fs" % (n, length, expanded, dt))
         if n in known:
@@ -400,9 +406,32 @@ def search_node_root(p):
     return search.Node(p.initial)
 
 
+def test_step5():
+    print("problem | len h=1 | len H1 | expanded h=1 | expanded H1 | time h=1 | time H1 | h1(root)")
+    for n, game in enumerate(non_comp_problems, 1):
+        _, _, plan0, dt0, ex0 = solve_counted(game, h_trivial)
+        p, _, plan1, dt1, ex1_ = solve_counted(game)          # p.h = H1
+        len0 = None if plan0 is None else len(plan0)
+        len1 = None if plan1 is None else len(plan1)
+        hroot = p.h(search_node_root(p))
+        print("  %5d | %7s | %6s | %12d | %11d | %7.2fs | %6.2fs | %s"
+              % (n, len0, len1, ex0, ex1_, dt0, dt1, hroot))
+        assert len0 == len1, ("LENGTH DIFFERS", n, len0, len1)
+        if plan1 is not None:
+            ok, msg = validate(game, plan1)
+            assert ok, (n, msg, plan1)
+            assert hroot <= len1, (n, hroot, len1)
+        # consistency on every swing edge: h1(u) <= 1 + h1(v)
+        for u in range(p.H * p.W):
+            for v, _, _ in p.swings[u]:
+                assert p.h1[u] <= 1 + p.h1[v], (n, u, v, p.h1[u], p.h1[v])
+    print("step 5: H1 lengths identical to baseline, all plans legal, H1 consistent")
+
+
 if __name__ == "__main__":
     test_step1()
     test_step2()
     test_step3_validator()
     test_step3_crosscheck()
     test_step4()
+    test_step5()

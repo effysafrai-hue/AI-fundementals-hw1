@@ -181,3 +181,104 @@ Recommendation: **A**, possibly upgraded to C later if measurements show it help
 - known values: problem 1 = 5 turns, problem 2 = no solution, problem 3 = 5 turns.
 
 The printed lengths become the **ground-truth table** for Steps 5–8.
+
+---
+
+## Step 5 – Heuristic H1: swing-graph BFS
+
+### What it is
+Once, in the constructor, compute for every cell `x`:
+
+```
+d(x) = minimum number of swings from x to D, ignoring web fluid, villains and caches
+```
+
+and then
+
+```
+h(state) = 0           if finished (pos == -1)
+h(state) = d(pos) + 1  otherwise          (+1 = the mandatory finish turn)
+h(state) = inf         if D cannot be reached from pos at all
+```
+
+`h` itself becomes a single list lookup.
+
+### Why: the relaxation (lecture ai04)
+A heuristic is the exact solution of an **easier problem** obtained by dropping rules.
+Here we drop:
+- the web-fluid constraint (swings cost nothing),
+- villains (they only remove fluid, so they vanish with it),
+- caches (they only add fluid), and therefore also `wait` and `refill`.
+
+What is left: "move between cells along legal swings; how few swings reach D?".
+That is a shortest path in an unweighted graph, solved exactly by **BFS**.
+
+**Admissible:** in the real game the only action that changes position is a swing, and each swing moves
+along exactly one edge of this graph. So any real plan from `pos` contains at least `d(pos)` swings, plus
+one `finish`. Waits and refills only add turns. So `h <= true remaining turns`.
+
+**Consistent:** for a swing `u -> v`: `d(u) <= 1 + d(v)` (BFS property), so `h(u) <= 1 + h(v)`.
+For wait / refill the position does not change, so `h` stays the same and `h(s) <= 1 + h(s')` holds.
+Consistent means A* never needs to re-open a state (the re-open code from Step 4 stays as a safety net).
+
+### The swing graph
+- Nodes: non-`I` cells.
+- Edge `u -> v`: a legal swing, i.e. exactly the entries of `self.swings[u]` from Step 1
+  (same row/column, 1..R tiles, no `I` on the way or at the target, inside the map).
+- We need distances **to** D, so we run BFS **from D over reversed edges**.
+  The swing relation happens to be symmetric (same tiles, both ends free), but we still build the reverse
+  adjacency explicitly from `self.swings`, so correctness does not depend on that argument.
+
+Cost: one BFS over `H*W` cells and about `4R` edges per cell, once. Negligible even on 25x25 maps.
+
+### Why not something simpler
+| Heuristic | Problem |
+|---|---|
+| Manhattan distance / R | Admissible, but weak: one swing changes only one axis, so a diagonal displacement needs >= 2 swings, and walls force detours that Manhattan does not see. |
+| `h = 1` (Step 4) | Admissible but gives no direction at all: A* is essentially BFS over the full state space. |
+| BFS on the swing graph | Exact for the relaxed problem, sees walls and range, still costs O(1) per node. |
+
+It still ignores fluid. When a plan must wait or detour to a cache, H1 underestimates a lot. That is Step 6.
+
+### `inf` = dead state
+If `d(pos)` is undefined (D unreachable from pos), no real plan exists from that state, so `h = inf`.
+`astar_search` already handles this: it does not push such a child, and if the root has `h = inf` it returns `None` immediately.
+
+### The `-1` pitfall again (D4)
+`h` must check `pos == -1` **before** indexing the table, because `table[-1]` silently returns the value of the last cell.
+
+### What we test
+`test_step5` runs **both** heuristics on each problem (fresh problem instances):
+- `h = 1` (the Step 4 baseline, passed as a function) and H1 (`p.h`),
+- lengths must be **identical** (any difference means H1 is inadmissible or the engine is wrong),
+- every plan passes `validate`,
+- `h(root) <= optimal length`,
+- consistency check on every swing edge: `d(u) <= 1 + d(v)`,
+- prints expanded nodes and time for both; H1 should expand fewer (or equal) nodes.
+
+### Results (run 2026-11-28) – GROUND TRUTH for later steps
+
+| problem | optimal length | expanded h=1 | expanded H1 | h1(root) | gap (length - h1(root)) |
+|---|---|---|---|---|---|
+| 1 | 5 | 16 | 5 | 5 | 0 |
+| 2 | None (unsolvable) | 11 | 11 | 5 | – |
+| 3 | 5 | 71 | 5 | 5 | 0 |
+| 4 | 6 | 74 | 6 | 6 | 0 |
+| 5 | 5 | 14 | 5 | 5 | 0 |
+| 6 | 3 | 20 | 3 | 3 | 0 |
+| 7 | 4 | 14 | 4 | 3 | 1 |
+| 8 | 7 | 57 | 26 | 3 | 4 |
+| 9 | 5 | 54 | 5 | 5 | 0 |
+| 10 | 7 | 20 | 8 | 5 | 2 |
+| 11 | 8 | 453 | 40 | 5 | 3 |
+| 12 | 13 | 1781 | 297 | 4 | 9 |
+
+All times < 0.01 s. Lengths identical, all plans legal, H1 consistent on every edge.
+
+**Reading the table:**
+- Where the gap is 0, H1 is *perfect*: A* expands exactly the nodes on the optimal path (expanded = length).
+  These are the problems where fluid is never the bottleneck.
+- The gap appears exactly in the problems where the plan must **wait or go to a cache** (7, 8, 10, 11, 12).
+  H1 ignores fluid, so it cannot see those extra turns. Problem 12: H1 says 4, the truth is 13.
+- That gap is exactly what H2 (Step 6, fluid-aware) targets. On these small maps it does not matter
+  (milliseconds), but on the larger competitive maps a gap of 9+ turns can mean millions of expanded states.

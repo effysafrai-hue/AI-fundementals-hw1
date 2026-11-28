@@ -82,6 +82,30 @@ class SpiderManProblem(search.Problem):
         r0, c0 = tuple(sm["starting_location"])
         start = (r0 * W + c0, sm["starting_web_fluid"], 0,
                  tuple(0 for _ in self.cd_len))
+
+        # ---- heuristic H1: reverse BFS from D over the swing graph ----
+        # self.h1[cell] = (min swings from cell to D) + 1 (finish), or inf if unreachable
+        rev = [[] for _ in range(H * W)]
+        for u in range(H * W):
+            for dst, _, _ in self.swings[u]:
+                rev[dst].append(u)
+        self.h1 = [math.inf] * (H * W)
+        if self.goal_cell is not None:
+            dist = [-1] * (H * W)
+            dist[self.goal_cell] = 0
+            frontier = [self.goal_cell]
+            while frontier:
+                nxt = []
+                for v in frontier:
+                    for u in rev[v]:
+                        if dist[u] < 0:
+                            dist[u] = dist[v] + 1
+                            nxt.append(u)
+                frontier = nxt
+            for cell in range(H * W):
+                if dist[cell] >= 0:
+                    self.h1[cell] = dist[cell] + 1
+
         search.Problem.__init__(self, start)
 
     FINISHED = (-1, 0, 0, ())
@@ -136,9 +160,12 @@ class SpiderManProblem(search.Problem):
         """
         Heuristic function for A* search.
         Estimates the minimum number of turns needed to reach the goal.
-        Step 4 baseline: 0 if finished, else 1 (the finish turn is still needed).
+        H1 (Step 5): min swings to D on the swing graph + 1 for finish; inf = dead state.
         """
-        return 0 if node.state[0] == -1 else 1
+        pos = node.state[0]
+        if pos == -1:                      # finished: check BEFORE indexing (h1[-1] = last cell!)
+            return 0
+        return self.h1[pos]
 
 
 def create_spiderman_problem(game):
