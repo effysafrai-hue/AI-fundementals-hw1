@@ -1,4 +1,4 @@
-# HW1 – Explanations, step by step
+`# HW1 – Explanations, step by step
 
 ---
 
@@ -282,3 +282,215 @@ All times < 0.01 s. Lengths identical, all plans legal, H1 consistent on every e
   H1 ignores fluid, so it cannot see those extra turns. Problem 12: H1 says 4, the truth is 13.
 - That gap is exactly what H2 (Step 6, fluid-aware) targets. On these small maps it does not matter
   (milliseconds), but on the larger competitive maps a gap of 9+ turns can mean millions of expanded states.
+
+### Measurement on `comp_problems` with H1 (2026-11-29, each in its own process, 60 s limit)
+
+| problem | map | P | caches | optimal length | h1(root) | gap | expanded | time |
+|---|---|---|---|---|---|---|---|---|
+| C1 | 25x25 | 48 | 2 | 16 | 13 | 3 | 891 | 0.02 s |
+| C2 | 30x30 | 368 | 2 | 18 | 13 | 5 | 4,914 | 0.05 s |
+| C3 | 40x40 | 20 | 3 | 18 | 15 | 3 | 2,326 | 0.04 s |
+| C4 | 50x50 | 198 | 4 | 40 | 27 | 13 | 193,485 | 2.06 s |
+
+All four plans are legal (validator). Note the lengths here are H1's, not cross-checked against `h = 1`
+(the baseline may be too slow on these maps); H1 is proven admissible, so they are optimal.
+
+**Reading:** the number of expanded nodes grows very fast with the gap (gap 3 -> ~1,000 nodes, gap 13 -> ~190,000).
+C4 ("tight web fluid") is exactly the fluid-bound case H1 cannot see. Hidden maps that are larger or tighter could
+push this toward the 60 s limit, and the competitive part is ranked on time.
+
+**Decision (user, 2026-11-29):** do Step 6.
+
+---
+
+## Step 6 – Fluid-aware heuristic H2 (with dead-state pruning)
+
+### The idea in one sentence
+H1 asks: "how many swings to reach D?"
+H2 asks: "how many swings to reach D **with the fluid I have right now**, possibly stopping at caches to refill?"
+
+It is the same principle as H1 (solve a relaxed, easier game exactly), but we drop **fewer** rules,
+so the estimate is closer to the truth and A* expands fewer states.
+
+### A small example of what H1 misses
+Suppose from cell `p` there are two ways to reach D:
+
+```
+route A: 2 swings, but it climbs a tall roof  -> needs 9 fluid
+route B: 4 swings, staying on low roofs       -> needs 5 fluid
+```
+
+| fluid now | H1 says | the truth (relaxed) | H2 says |
+|---|---|---|---|
+| 10 | 2 swings | route A: 2 swings | 2 |
+| 6 | 2 swings | A is impossible, B: 4 swings | 4 |
+| 3 | 2 swings | neither works, must refill at a cache first | swings to a cache + refill + swings from there |
+| 3, no reachable cache | 2 swings | **no plan at all** | `inf`, so the state is dropped |
+
+H1 gives the same answer in all four rows. H2 sees the difference.
+
+### Which rules the relaxed game drops
+| Rule of the real game | Kept in H2? | Why dropping it is safe (keeps H2 a lower bound) |
+|---|---|---|
+| Swing geometry (range, walls) | kept | – |
+| Swing fluid cost `k + climb` | **kept** | – (this is what is new compared to H1) |
+| Villain damage | dropped | It only takes fluid away, so without it the game is easier. |
+| `wait` | dropped | It only costs turns. |
+| Cache cooldown | dropped | It only forbids refills. |
+| Refill amount | relaxed: a refill fills up to `cap` | `cap = max(max_web_fluid, starting_web_fluid)`. The real refill gives `min(max_fluid, f + amount)`, which is never more than `cap`. |
+
+Every dropped rule only makes the real game *harder*, so the relaxed answer is never larger than the real one.
+That is exactly **admissibility**, so A* still returns optimal plans.
+
+### Part 1: a table "swings needed for a given fluid" toward one target
+Without refills, fluid only goes down, so a route is possible from fluid `f` exactly when its **total** swing
+cost is `<= f`. For a target cell `X` (D, or a cache), we want for every cell `p`:
+
+```
+F_X[k][p] = the cheapest total swing cost of a route from p to X using at most k swings
+T_X(p, f) = the smallest k with F_X[k][p] <= f      (inf if there is none)
+```
+
+`T_X(p, f)` is "how many swings I need from `p` to `X` if I have `f` fluid". It is the number H2 uses.
+
+**Storing it compactly.** As `k` grows, `F` can only go down (more swings allowed means more routes to choose from).
+It drops only at a few `k`'s, so per cell we store only those **breakpoints**:
+
+```
+bp_X[p] = [(k0, F0), (k1, F1), ...]      k increasing, F strictly decreasing
+```
+
+In the example above: `bp_D[p] = [(2, 9), (4, 5)]`. Then `T_D(p, f)` is the first `k` in the list whose `F <= f`:
+f=10 gives 2, f=6 gives 4, f=3 gives inf.
+
+**Computing it: Bellman-Ford layer by layer** (layer `k` = routes with at most `k` swings):
+```
+F(X) = 0,  frontier = {X},  k = 0
+repeat:
+    k += 1
+    for each cell q in frontier:
+        for each cell p that can swing into q, with cost w:
+            candidate for p = w + F(q)              (F(q) as it was after layer k-1)
+    keep a candidate only if it is smaller than F(p) so far, and <= cap
+    apply the improvements and record (k, new F) as a breakpoint of p
+    frontier = the cells that improved in this layer
+until the frontier is empty
+```
+- Only a cell that improved in the previous layer can improve its neighbours, so each layer touches only
+  the frontier, not the whole map.
+- Values above `cap` are thrown away: Spider-Man never holds more than `cap`, so such a route is useless.
+  This keeps the tables small.
+- It stops, because the values are non-negative integers that only go down.
+
+We build one such table toward `D` and one toward **each cache**, once, in the constructor.
+
+### Part 2: adding the caches
+`G(c)` = at least how many turns are left when Spider-Man stands on cache `c` about to refill
+(not counting the final `finish`):
+
+```
+G(c) = 1 + min(  T_D(c, cap),                                 # refill, then swing to D
+                 min over other caches c':                    # refill, swing to c', continue from there
+                     T_c'(c, cap) + G(c')  )
+```
+The `1` is the refill turn itself. This is a shortest-path problem over the caches only (a handful of nodes).
+We solve it by repeating the update until nothing changes.
+
+### Part 3: the heuristic
+```
+h(pos, f) = 0                                        if finished
+h(pos, f) = 1 + min(  T_D(pos, f),                   # go to D without refilling again
+                      min over caches c:             # or: first refill at cache c
+                          T_c(pos, f) + G(c)  )
+```
+The leading `1` is the `finish` turn.
+
+### Why it is admissible (never too large)
+Take any real plan from `(pos, f)`. Either:
+- **it never refills.** Then it reaches D on at most `f` fluid (villains only take more), so it has at least
+  `T_D(pos, f)` swings, plus `finish`.
+- **its first refill is at some cache `c`.** Then it has at least `T_c(pos, f)` swings before reaching `c`, and at least
+  `G(c)` turns from there (the same argument repeated for the next refills).
+
+`h` is the minimum over all these cases, so it is `<=` the length of every real plan.
+(Going back to the *same* cache is left out of `G`. In the relaxed game you are already full after
+refilling there, so returning never helps.)
+
+### Why it is consistent (A* never has to re-open a state)
+Consistent means `h(s) <= 1 + h(s')` on every action `s -> s'`:
+- **swing `p -> q` costing `w`:** if `q` needs `k-1` swings, then `p` needs at most `k`. That is exactly the
+  Bellman-Ford update.
+- **wait:** fluid can only drop, so `h` can only grow.
+- **refill at `c`:** before it, `h <= 1 + G(c)` (the "refill here" option, `T_c(c, f) = 0`); after it, `h >= G(c)`.
+
+The test also checks this numerically on every action seen in random walks.
+
+**H2 is never weaker than H1:** any route has at least as many swings as the unweighted BFS distance.
+
+### `inf` = dead state (pruning)
+If `h(pos, f) = inf`, no plan exists from this state even in the easier game, so certainly not in the real one.
+A* does not push such a state (the Step 4 code already does that).
+On an unsolvable problem this can stop the search almost immediately.
+
+### Cost per call: memoization
+`h` depends only on `(pos, f)`, not on the villain phase or the cooldowns. So we remember the answer
+in a dict keyed by `(pos, f)`. Many states share the same `(pos, f)`, so most calls become one dict lookup.
+
+### What changes in the code
+| Where | What |
+|---|---|
+| `ex1.py`, constructor | build `bp_D`, one `bp_c` per cache, then `G`; an empty memo dict |
+| `ex1.py`, new helper | `_T(bp, pos, f)`: walk the breakpoint list |
+| `ex1.py`, `h` | H2 with memo (H1's table `self.h1` stays, the tests use it for comparison) |
+| `astar_search` | **unchanged** |
+| `tests_local.py` | `test_step6`; the measurement script is run again |
+
+### What we deliberately do NOT do (yet)
+- Cooldown-aware `G` (e.g. "refilling twice at the same cache takes at least `cooldown + 1` turns").
+- Villain-aware bounds.
+
+The plan says: only if a measurement shows a need.
+
+### What we test (`test_step6`)
+- `non_comp_problems`: H2 lengths **identical** to the `h = 1` baseline; all plans legal;
+  `H2(root) <= optimal`; `H2(root) >= H1(root)`; expanded nodes for H1 and H2 printed side by side.
+- Consistency `h(s) <= 1 + h(s')` on every action seen in random walks of the model.
+- The `comp_problems` measurement again: the lengths must equal the H1 lengths (16, 18, 18, 40), and expanded nodes
+  and time should drop, especially on C4.
+
+### Results (2026-11-30)
+
+**non_comp_problems** (all 7 local tests passed; consistency checked on 67,754 edges):
+
+| problem | optimal | expanded H1 | expanded H2 | H1(root) | H2(root) |
+|---|---|---|---|---|---|
+| 1 | 5 | 5 | 5 | 5 | 5 |
+| 2 | None | 11 | **0** | 5 | **inf** |
+| 3 | 5 | 5 | 5 | 5 | 5 |
+| 4 | 6 | 6 | 6 | 6 | 6 |
+| 5 | 5 | 5 | 5 | 5 | 5 |
+| 6 | 3 | 3 | 3 | 3 | 3 |
+| 7 | 4 | 4 | 4 | 3 | 4 |
+| 8 | 7 | 26 | 7 | 3 | 4 |
+| 9 | 5 | 5 | 5 | 5 | 5 |
+| 10 | 7 | 8 | 7 | 5 | 7 |
+| 11 | 8 | 40 | 10 | 5 | 8 |
+| 12 | 13 | 297 | 41 | 4 | 9 |
+
+**comp_problems** (each in its own process, 60 s limit):
+
+| problem | optimal | H1(root) | H2(root) | expanded H1 | expanded H2 | time H1 | time H2 |
+|---|---|---|---|---|---|---|---|
+| C1 | 16 | 13 | 14 | 891 | 31 | 0.02 s | 0.01 s |
+| C2 | 18 | 13 | **18** | 4,914 | 24 | 0.05 s | 0.02 s |
+| C3 | 18 | 15 | **18** | 2,326 | 18 | 0.04 s | 0.03 s |
+| C4 | 40 | 27 | 30 | 193,485 | 43,169 | 2.06 s | 0.49 s |
+
+Same lengths as before, all plans legal.
+
+**Reading:**
+- Problem 2 (unsolvable): H2 proves it at the root (`inf`) and returns `None` without expanding anything.
+- C2 and C3: H2 is *exact* at the root, and A* walks straight to the goal (expanded = length).
+- C4 is still the hard one: H2 says 30, the truth is 40. The remaining gap of 10 turns comes from what H2 still ignores:
+  villain damage, waiting, and **cooldowns** (C4 has "tight web fluid" and 4 caches, so it probably refills
+  several times and has to wait for caches). That is where Step 7 (dominance pruning) or a cooldown-aware `G` could help.

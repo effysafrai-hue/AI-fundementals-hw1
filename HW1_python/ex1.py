@@ -106,7 +106,74 @@ class SpiderManProblem(search.Problem):
                 if dist[cell] >= 0:
                     self.h1[cell] = dist[cell] + 1
 
+        # ---- heuristic H2 (Step 6): fluid-aware, see explanation.md ----
+        # cap = the most fluid Spider-Man can ever hold
+        self.cap = max(self.max_fluid, sm["starting_web_fluid"])
+        # rev_w[q] = [(p, w)]: p can swing into q with fluid cost w
+        rev_w = [[] for _ in range(H * W)]
+        for p in range(H * W):
+            for q, cost, _ in self.swings[p]:
+                rev_w[q].append((p, cost))
+        # Part 1: breakpoint tables toward D and toward each cache
+        if self.goal_cell is None:
+            self.bp_D = [[] for _ in range(H * W)]
+        else:
+            self.bp_D = self._breakpoints(self.goal_cell, rev_w)
+        self.cache_cells = [0] * len(self.cd_len)
+        for cell, i in self.cache_at.items():
+            self.cache_cells[i] = cell
+        self.bp_c = [self._breakpoints(cell, rev_w) for cell in self.cache_cells]
+        # Part 2: G[i] = min turns from "on cache i, about to refill" to the end (finish excluded)
+        n = len(self.cache_cells)
+        G = [1 + self._T(self.bp_D, cell, self.cap) for cell in self.cache_cells]
+        changed = True
+        while changed:                     # shortest path over the caches, repeat until stable
+            changed = False
+            for i in range(n):
+                for j in range(n):
+                    if i != j:
+                        cand = 1 + self._T(self.bp_c[j], self.cache_cells[i], self.cap) + G[j]
+                        if cand < G[i]:
+                            G[i] = cand
+                            changed = True
+        self.G = G
+        self.h_memo = {}                   # (pos, fluid) -> h
+
         search.Problem.__init__(self, start)
+
+    def _breakpoints(self, target, rev_w):
+        """Layered Bellman-Ford toward `target`.
+        Returns bp[p] = [(k, F), ...]: with at most k swings, p reaches target with total
+        swing cost F (k increasing, F strictly decreasing, F <= cap)."""
+        cap = self.cap
+        F = [math.inf] * len(rev_w)
+        bp = [[] for _ in range(len(rev_w))]
+        F[target] = 0
+        bp[target].append((0, 0))
+        frontier = [target]
+        k = 0
+        while frontier:
+            k += 1
+            new = {}
+            for q in frontier:
+                fq = F[q]                  # value after layer k-1 (F is updated only below)
+                for p, w in rev_w[q]:
+                    v = w + fq
+                    if v <= cap and v < F[p] and v < new.get(p, math.inf):
+                        new[p] = v
+            for p, v in new.items():
+                F[p] = v
+                bp[p].append((k, v))
+            frontier = list(new)
+        return bp
+
+    @staticmethod
+    def _T(bp, cell, f):
+        """Fewest swings from cell to the table's target with fluid f (inf if impossible)."""
+        for k, need in bp[cell]:
+            if need <= f:
+                return k
+        return math.inf
 
     FINISHED = (-1, 0, 0, ())
 
@@ -160,12 +227,23 @@ class SpiderManProblem(search.Problem):
         """
         Heuristic function for A* search.
         Estimates the minimum number of turns needed to reach the goal.
-        H1 (Step 5): min swings to D on the swing graph + 1 for finish; inf = dead state.
+        H2 (Step 6): fluid-aware relaxation (no villains, no waits, no cooldowns,
+        refill fills to cap). inf = dead state. Memoized on (pos, fluid).
         """
-        pos = node.state[0]
-        if pos == -1:                      # finished: check BEFORE indexing (h1[-1] = last cell!)
+        pos, f = node.state[0], node.state[1]
+        if pos == -1:                      # finished: check BEFORE indexing (tables[-1] = last cell!)
             return 0
-        return self.h1[pos]
+        key = (pos, f)
+        v = self.h_memo.get(key)
+        if v is None:
+            best = self._T(self.bp_D, pos, f)              # no more refills
+            for i, bpc in enumerate(self.bp_c):            # first refill at cache i
+                t = self._T(bpc, pos, f) + self.G[i]
+                if t < best:
+                    best = t
+            v = 1 + best                                   # + finish
+            self.h_memo[key] = v
+        return v
 
 
 def create_spiderman_problem(game):

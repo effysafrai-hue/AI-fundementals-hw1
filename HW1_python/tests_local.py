@@ -367,9 +367,15 @@ def h_trivial(node):
     return 0 if node.state[0] == -1 else 1
 
 
-def solve_counted(game, heuristic=None):
+def h1_of(p):
+    """The Step 5 heuristic H1 of problem p, as a function (p.h is now H2)."""
+    return lambda node: 0 if node.state[0] == -1 else p.h1[node.state[0]]
+
+
+def solve_counted(game, heuristic=None, hmaker=None):
     """Build + solve one problem; also count expanded nodes (calls to _successors).
-    heuristic=None means the problem's own p.h."""
+    heuristic: a fixed function; hmaker: p -> heuristic (for H1);
+    neither: the problem's own p.h."""
     import time
     t0 = time.time()
     p = ex1.create_spiderman_problem(game)
@@ -380,7 +386,9 @@ def solve_counted(game, heuristic=None):
         calls[0] += 1
         return real(state)
     p._successors = counted               # instance attribute shadows the method
-    node = ex1.astar_search(p, heuristic or p.h)
+    if heuristic is None:
+        heuristic = hmaker(p) if hmaker else p.h
+    node = ex1.astar_search(p, heuristic)
     plan = None if node is None else [n.action for n in node.path()[1:]]
     return p, node, plan, time.time() - t0, calls[0]
 
@@ -410,10 +418,10 @@ def test_step5():
     print("problem | len h=1 | len H1 | expanded h=1 | expanded H1 | time h=1 | time H1 | h1(root)")
     for n, game in enumerate(non_comp_problems, 1):
         _, _, plan0, dt0, ex0 = solve_counted(game, h_trivial)
-        p, _, plan1, dt1, ex1_ = solve_counted(game)          # p.h = H1
+        p, _, plan1, dt1, ex1_ = solve_counted(game, hmaker=h1_of)
         len0 = None if plan0 is None else len(plan0)
         len1 = None if plan1 is None else len(plan1)
-        hroot = p.h(search_node_root(p))
+        hroot = h1_of(p)(search_node_root(p))
         print("  %5d | %7s | %6s | %12d | %11d | %7.2fs | %6.2fs | %s"
               % (n, len0, len1, ex0, ex1_, dt0, dt1, hroot))
         assert len0 == len1, ("LENGTH DIFFERS", n, len0, len1)
@@ -428,6 +436,47 @@ def test_step5():
     print("step 5: H1 lengths identical to baseline, all plans legal, H1 consistent")
 
 
+def test_step6():
+    import search
+    print("problem | len h=1 | len H2 | expanded H1 | expanded H2 | time H1 | time H2 | H1(root) | H2(root)")
+    for n, game in enumerate(non_comp_problems, 1):
+        _, _, plan0, _, _ = solve_counted(game, h_trivial)
+        _, _, _, dt1, exp1 = solve_counted(game, hmaker=h1_of)
+        p, _, plan2, dt2, exp2 = solve_counted(game)             # p.h = H2
+        len0 = None if plan0 is None else len(plan0)
+        len2 = None if plan2 is None else len(plan2)
+        root = search_node_root(p)
+        h1r, h2r = h1_of(p)(root), p.h(root)
+        print("  %5d | %7s | %6s | %11d | %11d | %6.2fs | %6.2fs | %8s | %8s"
+              % (n, len0, len2, exp1, exp2, dt1, dt2, h1r, h2r))
+        assert len0 == len2, ("LENGTH DIFFERS", n, len0, len2)
+        assert h2r >= h1r, ("H2 weaker than H1", n, h1r, h2r)
+        if plan2 is not None:
+            ok, msg = validate(game, plan2)
+            assert ok, (n, msg, plan2)
+            assert h2r <= len2, ("H2 overestimates at root", n, h2r, len2)
+
+    # consistency h(s) <= 1 + h(s') on every action seen in random walks
+    rng = random.Random(777)
+    edges = 0
+    for n, game in enumerate(non_comp_problems, 1):
+        p = ex1.SpiderManProblem(game)
+        for _ in range(100):
+            s = p.initial
+            for _ in range(30):
+                succ = p._successors(s)
+                hs = p.h(search.Node(s))
+                for a, s2 in succ:
+                    hs2 = p.h(search.Node(s2))
+                    assert hs <= 1 + hs2, ("NOT CONSISTENT", n, s, a, s2, hs, hs2)
+                    edges += 1
+                if not succ:
+                    break
+                s = rng.choice(succ)[1]
+    print("step 6: H2 lengths identical to baseline, all plans legal, "
+          "H1 <= H2 <= optimal at root, consistent on %d edges" % edges)
+
+
 if __name__ == "__main__":
     test_step1()
     test_step2()
@@ -435,3 +484,4 @@ if __name__ == "__main__":
     test_step3_crosscheck()
     test_step4()
     test_step5()
+    test_step6()

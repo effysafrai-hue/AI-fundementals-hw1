@@ -155,27 +155,27 @@ Input quirks: locations may be lists, so convert to tuples. Action targets must 
 
 ### Stage A: the model (the rules of the game)
 
-- [ ] **Step 1 – Constructor and static tables.**
+- [x] **Step 1 – Constructor and static tables.**
   Convert input; build walls/heights; per-cell swing list (stop scanning at the first `I` or the border); villain cycles, `P`,
   `dmg[phase]`; cache tables; initial state.
   *Test:* print the tables for the PDF example and compare by hand: swing cost 3 tiles from height 1 to 4 equals 6; path A,B,C gives
   A,B,C,B,A,B.
   *Decision point:* none new (D1..D4 are fixed).
 
-- [ ] **Step 2 – `actions` / `result` / `goal_test`.**
+- [x] **Step 2 – `actions` / `result` / `goal_test`.**
   Implement ONE shared helper that returns `[(action, next_state)]`, and derive the three required functions from it,
   so the rules live in exactly one place. On `D`, the only action generated is `finish`.
   *Test:* the three numeric examples of the PDF: 9 - 1 - 5 = 3 (villain), refill before damage (2 + 4 - 3 = 3),
   cooldown 2 usable at turn 4.
 
-- [ ] **Step 3 – Independent validator (local, not submitted).**
+- [x] **Step 3 – Independent validator (local, not submitted).**
   `tests_local.py` replays a plan from the RAW input dict, written directly from the PDF wording (absolute turn numbers,
   `t + cooldown + 1`). It must NOT reuse model code, so that it can catch modeling bugs. The graders replay every plan, and an
   illegal plan scores 0.
 
 ### Stage B: the engine (this stage covers the 85 points)
 
-- [ ] **Step 4 – A* with a trivial heuristic.**
+- [x] **Step 4 – A* with a trivial heuristic.**
   Own `heapq` A*. Goal test when POPPING (not when generating). Keep best g per state and re-open a state if a better g is found.
   Return the goal `Node` (so `path()` works) or `None` when the heap empties. If `h(start)` is infinite, return `None`.
   `h = 0` if finished, else `1`.
@@ -183,7 +183,7 @@ Input quirks: locations may be lists, so convert to tuples. Action targets must 
   Known: problem 1 = 5 turns, problem 3 = 5 turns, problem 2 returns `(-2, -2, None)`.
   *Decision point:* how to break ties among equal f (e.g. prefer larger g).
 
-- [ ] **Step 5 – Heuristic H1: swing-graph BFS.**
+- [x] **Step 5 – Heuristic H1: swing-graph BFS.**
   Reverse BFS from `D` over the swing graph (edges = legal swings of 1..R tiles in a straight line that do not cross `I`).
   `h = d(pos) + 1` (the +1 is the mandatory finish). Computed once in the constructor, then looked up.
   Why not Manhattan / R: it is admissible but weak (one swing changes one axis only, walls force detours).
@@ -191,7 +191,7 @@ Input quirks: locations may be lists, so convert to tuples. Action targets must 
 
 ### Stage C: improvements (only after Stage B is correct; mainly for the competitive 25 points)
 
-- [ ] **Step 6 – Fluid-aware heuristic H2 with dead-state pruning.**
+- [x] **Step 6 – Fluid-aware heuristic H2 with dead-state pruning.**
   Relaxation: ignore villains (they only remove fluid) and cache timing; keep real swing costs.
   For each cell compute Pareto breakpoints `(F_k, k)` = minimum fluid to reach `D` in at most k swings (layered Bellman-Ford from `D`).
   `T(p, f) = min { k : F_k(p) <= f }`.
