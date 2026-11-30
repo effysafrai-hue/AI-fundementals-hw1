@@ -207,7 +207,7 @@ Input quirks: locations may be lists, so convert to tuples. Action targets must 
   *Test:* same lengths as Step 4, `h(root) <= optimal`, and a measured speed-up.
   *Decision point:* whether to do it at all (depends on how Step 5 performs).
 
-- [ ] **Step 7 – Dominance pruning and speed tuning.**
+- [x] **Step 7 – Dominance pruning and speed tuning.**
   Same `(pos, phase, cooldowns)`: if A has `g_A <= g_B` and `fluid_A >= fluid_B`, then A dominates B (any plan legal from B is legal from A and
   no later). Keep a Pareto front of `(g, fluid)` per key, drop dominated states on generation, skip stale heap entries on pop.
   Other speed-ups: lazy `Node` creation (create the Node only when an entry is popped), memoized `h`.

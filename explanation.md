@@ -494,3 +494,160 @@ Same lengths as before, all plans legal.
 - C4 is still the hard one: H2 says 30, the truth is 40. The remaining gap of 10 turns comes from what H2 still ignores:
   villain damage, waiting, and **cooldowns** (C4 has "tight web fluid" and 4 caches, so it probably refills
   several times and has to wait for caches). That is where Step 7 (dominance pruning) or a cooldown-aware `G` could help.
+
+---
+
+## Step 7 – Dominance pruning
+
+### The problem it solves
+A* with `best_g` (Step 4) only recognizes a state as "already seen" if it is **exactly** the same:
+same position, same fluid, same phase, same cooldowns. But consider two states that differ only in fluid:
+
+```
+A = (pos=17, fluid=12, phase=5, cooldowns=(0, 2))   reached with g = 9
+B = (pos=17, fluid= 8, phase=5, cooldowns=(0, 2))   reached with g = 10
+```
+
+For A* these are two different states, and both get expanded, together with everything that follows from them.
+But B is **hopeless**: A is at the same place, at the same moment of the villain cycle, with the same caches
+available, *earlier* and with *more* fluid. Anything B can do, A can do too, at least as early.
+
+On a tight-fluid map like C4 there are many such "same place, less fluid" states, and every one of them grows
+its own subtree. Dominance pruning removes them.
+
+### The rule
+Two states with the same **key** `(pos, phase, cooldowns)`:
+
+```
+A dominates B   iff   g_A <= g_B   and   fluid_A >= fluid_B
+```
+
+### Why pruning B never loses the optimal plan
+Take any plan that continues from B. Play the **same actions** from A:
+- **swing / wait:** the cost and the villain damage are the same (same position, same phase), and A starts with
+  more fluid, so A stays `>= 0` whenever B does, and still has at least as much fluid afterwards.
+- **refill:** same cooldowns, so if B may refill, A may too. After it, `min(max, f_A + amount) >= min(max, f_B + amount)`.
+- **finish:** depends only on the position.
+
+After each step, A's successor again dominates B's successor (same key, fluid at least as large).
+So the same plan is legal from A and ends `g_B - g_A >= 0` turns earlier. The best plan through B is never better
+than the best plan through A, so dropping B is safe. (This is the same reasoning as duplicate detection,
+which is just the special case `fluid_A = fluid_B`.)
+
+### How it is stored: a Pareto front per key
+Instead of `best_g[state]`, we keep for every key a small list of **labels** `(g, fluid)` that are not dominated
+by each other. That list is the "Pareto front": lower g is better, more fluid is better, and no label in the list beats another
+on both.
+
+When a new successor `(g2, f2)` is generated for a key:
+1. If some label in the front has `g <= g2` and `f >= f2`: the new one is dominated, so **do not push it**.
+2. Otherwise: every label in the front with `g2 <= g` and `f2 >= f` is now dominated by the new one, so remove it
+   and **mark it dead**. Then add the new label and push it onto the heap.
+
+When an entry is popped: if its label is marked dead, **skip it** (it was dominated after it was pushed).
+This replaces the "stale entry" check of Step 4.
+
+Each label is a small list `[g, fluid, alive]`; the heap entry points to it, so marking it dead is O(1).
+Fronts stay short (a handful of fluid levels per key), so scanning them is cheap.
+
+### Why the key includes the cooldowns (and not a weaker comparison)
+One could also say "A dominates B if A's cooldowns are all `<=` B's" (caches available sooner). That is also correct
+and prunes more, but then the cooldowns cannot be part of the key and the lookup becomes much more expensive.
+We start with the simple version (cooldowns in the key, as in the plan) and only extend it if a measurement shows the need.
+
+### What changes in the code
+| Where | What |
+|---|---|
+| `astar_search` | `best_g` dict replaced by `fronts` dict: `key -> list of labels`; generation check and pop check as above |
+| everything else in `ex1.py` | **unchanged** (the model and H2 stay as they are) |
+| `tests_local.py` | a copy of the Step 6 A* kept as `astar_reference`, for comparison; `test_step7` |
+
+### Not in this step (on purpose)
+**Lazy `Node` creation** (also listed in the plan). Our `h` must receive a `Node`, so the saving is small, and the
+gain should be *measured* (Step 9, profiling) before we complicate the code for it.
+
+### What we test (`test_step7`)
+- `non_comp_problems`: lengths identical to the `h = 1` baseline, all plans legal.
+- `comp_problems` C1–C4: lengths identical to the Step 6 A* (`astar_reference`); expanded nodes and time for both,
+  side by side. C4 is the one to watch (Step 6: 43,169 expanded, 0.49 s).
+
+**Implementation note:** a successor whose `h` is `inf` is dropped *before* the front is updated, so a dead state
+never removes other labels from the front.
+
+### Results (2026-11-30, all 8 local tests passed)
+
+| problem | length step 6 | length step 7 | expanded step 6 | expanded step 7 | time step 6 | time step 7 |
+|---|---|---|---|---|---|---|
+| C1 | 16 | 16 | 31 | 31 | 0.01 s | 0.01 s |
+| C2 | 18 | 18 | 24 | 24 | 0.08 s | 0.02 s |
+| C3 | 18 | 18 | 18 | 18 | 0.09 s | 0.13 s |
+| C4 | 40 | 40 | 43,169 | **6,618** | 0.74 s | **0.20 s** |
+
+All 12 non-comp problems still match the `h = 1` baseline, all plans legal.
+
+**Reading:**
+- C1–C3 were already walked almost straight to the goal by H2, so there was nothing to prune
+  (the time differences there are noise and constructor time).
+- C4: dominance removes about 85% of the expanded nodes. The tight-fluid map produced many
+  "same place, same moment, less fluid" states, which is exactly what dominance pruning targets.
+- Side effect visible in the Step 4–6 tables: they now also run with the new A*, so their expanded counts dropped
+  too (e.g. `h = 1` on problem 12: 1,781 -> 299) with identical lengths. Dominance helps any heuristic.
+
+Overall progress on C4: H1 193,485 nodes / 2.06 s -> H2 43,169 / 0.49 s -> H2 + dominance 6,618 / 0.20 s.
+
+---
+
+## Step 8 – Stress tests on random maps
+
+### Why we need it
+So far, every check ran on the same 16 hand-made maps (12 non-comp + 4 comp). That is a weak test for
+the two parts that are the most "clever" and therefore the most likely to hide a rare bug:
+- **H2** (Step 6): if it overestimates in some unusual situation (a cache on the only route, start fluid above max,
+  a cooldown of 0...), A* can return a **non-optimal** plan, or prune a solvable problem as "impossible".
+- **Dominance** (Step 7): if the pruning rule is wrong in some corner case, an optimal plan is silently thrown away.
+
+Neither bug crashes. Both just give a slightly worse answer, and on 16 maps they might never show.
+The graders' hidden maps are different from ours. So we generate **hundreds of random small maps** and compare
+against an engine that uses *none* of the clever parts.
+
+### The two engines being compared
+| | Under test | Reference (ground truth) |
+|---|---|---|
+| search | `ex1.astar_search` (dominance, Step 7) | `astar_reference` (exact duplicates only, Step 4/6 engine) |
+| heuristic | H2 (`p.h`) | `h = 1` (`h_trivial`) |
+
+The reference shares only the model (`_successors`) with the code under test, and the model itself is
+checked separately against the independent validator (below). So a mismatch in length points to a bug in H2 or in dominance.
+
+### The random map generator
+Small maps, so that the reference, which is slow, still finishes in a fraction of a second, but with **every feature**
+of the game, and parameters chosen to make fluid tight (so caches, waits and unsolvable cases actually happen):
+
+| Feature | Random choice |
+|---|---|
+| size | 2..5 rows x 2..5 columns |
+| walls `I` | each cell with probability ~20% |
+| heights | 0..3 per cell (so climbing costs matter) |
+| start, D | random free cells (the start may even be D) |
+| swing range | 1..3 |
+| villains | 0..3, each a random walk of 1..4 adjacent free cells, **never through D** (PDF rule) |
+| caches | 0..2 on distinct free cells (not on D), refill 1..6, cooldown 0..3 |
+| fluid | max 3..12, start 0..max; in ~10% of the maps start > max (edge case of `cap` and of refill) |
+| villain damage | 1..4 |
+
+A fixed seed makes every failure reproducible. On failure the test prints the full input dict.
+
+### What is checked on every map
+1. **Same length:** ours == reference (both `None`, or equal lengths). This catches a non-optimal plan *and*
+   a solvable map wrongly declared unsolvable.
+2. **Legal:** our plan passes `validate` (the independent replay from Step 3).
+3. **Admissible along the optimal path:** walk the reference's optimal plan. At every state on it, H2 must be
+   `<=` the number of turns that remain. This tests H2 on many states, not just the root.
+4. **Model vs validator:** a short `crosscheck` (Step 3) on the same map. The random maps contain combinations
+   the 12 hand-made ones do not (e.g. two villains on one tile, cooldown 0, start > max).
+
+At the end it prints a summary: how many maps, how many solvable / unsolvable, total time.
+
+### What changes in the code
+Only `tests_local.py`: `random_game(rng)` and `test_step8`. `ex1.py` is **not** touched.
+If a mismatch appears, we first shrink the failing map by hand to understand it, then fix `ex1.py`.

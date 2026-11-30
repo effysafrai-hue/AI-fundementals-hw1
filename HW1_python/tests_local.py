@@ -367,15 +367,48 @@ def h_trivial(node):
     return 0 if node.state[0] == -1 else 1
 
 
+def astar_reference(problem, heuristic):
+    """Frozen copy of the Step 6 A* (best_g per exact state, no dominance). For comparisons only."""
+    import heapq
+    import itertools
+    import math
+    import search
+    root = search.Node(problem.initial)
+    h0 = heuristic(root)
+    if h0 == math.inf:
+        return None
+    counter = itertools.count()
+    heap = [(h0, 0, next(counter), root)]
+    best_g = {root.state: 0}
+    while heap:
+        _, neg_g, _, node = heapq.heappop(heap)
+        g = -neg_g
+        state = node.state
+        if g > best_g[state]:
+            continue
+        if problem.goal_test(state):
+            return node
+        g2 = g + 1
+        for action, s2 in problem._successors(state):
+            if g2 < best_g.get(s2, math.inf):
+                best_g[s2] = g2
+                child = search.Node(s2, node, action, g2)
+                h2 = heuristic(child)
+                if h2 == math.inf:
+                    continue
+                heapq.heappush(heap, (g2 + h2, -g2, next(counter), child))
+    return None
+
+
 def h1_of(p):
     """The Step 5 heuristic H1 of problem p, as a function (p.h is now H2)."""
     return lambda node: 0 if node.state[0] == -1 else p.h1[node.state[0]]
 
 
-def solve_counted(game, heuristic=None, hmaker=None):
+def solve_counted(game, heuristic=None, hmaker=None, search_fn=None):
     """Build + solve one problem; also count expanded nodes (calls to _successors).
     heuristic: a fixed function; hmaker: p -> heuristic (for H1);
-    neither: the problem's own p.h."""
+    neither: the problem's own p.h.  search_fn: default ex1.astar_search."""
     import time
     t0 = time.time()
     p = ex1.create_spiderman_problem(game)
@@ -388,7 +421,7 @@ def solve_counted(game, heuristic=None, hmaker=None):
     p._successors = counted               # instance attribute shadows the method
     if heuristic is None:
         heuristic = hmaker(p) if hmaker else p.h
-    node = ex1.astar_search(p, heuristic)
+    node = (search_fn or ex1.astar_search)(p, heuristic)
     plan = None if node is None else [n.action for n in node.path()[1:]]
     return p, node, plan, time.time() - t0, calls[0]
 
@@ -477,6 +510,36 @@ def test_step6():
           "H1 <= H2 <= optimal at root, consistent on %d edges" % edges)
 
 
+def test_step7():
+    from problems import comp_problems
+    # (a) small problems: new A* + H2 vs the independent baseline (reference A* + h = 1)
+    for n, game in enumerate(non_comp_problems, 1):
+        _, _, plan0, _, _ = solve_counted(game, h_trivial, search_fn=astar_reference)
+        _, _, plan7, _, _ = solve_counted(game)
+        len0 = None if plan0 is None else len(plan0)
+        len7 = None if plan7 is None else len(plan7)
+        assert len0 == len7, ("LENGTH DIFFERS", n, len0, len7)
+        if plan7 is not None:
+            ok, msg = validate(game, plan7)
+            assert ok, (n, msg, plan7)
+    print("step 7 (a): non_comp lengths identical to the h = 1 baseline, all plans legal")
+
+    # (b) competitive maps: Step 6 A* vs Step 7 A*, both with H2
+    print("problem | len step6 | len step7 | expanded step6 | expanded step7 | time step6 | time step7")
+    for n, game in enumerate(comp_problems, 1):
+        _, _, plan6, dt6, ex6 = solve_counted(game, search_fn=astar_reference)
+        _, _, plan7, dt7, ex7 = solve_counted(game)
+        len6 = None if plan6 is None else len(plan6)
+        len7 = None if plan7 is None else len(plan7)
+        print("     C%d | %9s | %9s | %14d | %14d | %9.2fs | %9.2fs"
+              % (n, len6, len7, ex6, ex7, dt6, dt7))
+        assert len6 == len7, ("LENGTH DIFFERS", n, len6, len7)
+        if plan7 is not None:
+            ok, msg = validate(game, plan7)
+            assert ok, (n, msg, plan7)
+    print("step 7 (b): comp lengths identical to Step 6, all plans legal")
+
+
 if __name__ == "__main__":
     test_step1()
     test_step2()
@@ -485,3 +548,4 @@ if __name__ == "__main__":
     test_step4()
     test_step5()
     test_step6()
+    test_step7()

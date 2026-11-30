@@ -252,30 +252,56 @@ def create_spiderman_problem(game):
 
 def astar_search(problem, heuristic):
     """Return the goal node if found, None otherwise.
-    Graph-search A*: goal test on pop, best g per state, stale entries skipped.
-    Heap entry: (f, -g, counter, node)  -> ties on f go to the larger g (D6)."""
+    Graph-search A*: goal test on pop, dominance pruning (Step 7).
+    Heap entry: (f, -g, counter, label, node) -> ties on f go to the larger g (D6).
+
+    Dominance: for key = (pos, phase, cooldowns), label A = [g, fluid, alive]
+    dominates B if g_A <= g_B and fluid_A >= fluid_B. fronts[key] holds the
+    labels not dominated by each other; a dominated label is marked dead and
+    skipped when popped."""
     root = search.Node(problem.initial)
     h0 = heuristic(root)
     if h0 == math.inf:
         return None
+    pos, fluid, phase, cds = problem.initial
+    root_label = [0, fluid, True]
+    fronts = {(pos, phase, cds): [root_label]}
     counter = itertools.count()
-    heap = [(h0, 0, next(counter), root)]
-    best_g = {root.state: 0}
+    heap = [(h0, 0, next(counter), root_label, root)]
     while heap:
-        _, neg_g, _, node = heapq.heappop(heap)
-        g = -neg_g
+        _, neg_g, _, label, node = heapq.heappop(heap)
+        if not label[2]:
+            continue                      # dominated after it was pushed
         state = node.state
-        if g > best_g[state]:
-            continue                      # stale: a better path to this state was found
         if problem.goal_test(state):
             return node                   # goal test on POP -> optimal
-        g2 = g + 1
+        g2 = 1 - neg_g                    # = g + 1
         for action, s2 in problem._successors(state):
-            if g2 < best_g.get(s2, math.inf):
-                best_g[s2] = g2
-                child = search.Node(s2, node, action, g2)
-                h2 = heuristic(child)
-                if h2 == math.inf:
-                    continue              # (for later heuristics) provably no plan from s2
-                heapq.heappush(heap, (g2 + h2, -g2, next(counter), child))
+            p2, f2, ph2, cd2 = s2
+            key = (p2, ph2, cd2)
+            front = fronts.get(key)
+            if front is not None:
+                dominated = False
+                for lab in front:
+                    if lab[0] <= g2 and lab[1] >= f2:
+                        dominated = True
+                        break
+                if dominated:
+                    continue              # an existing label is at least as good
+            child = search.Node(s2, node, action, g2)
+            h2 = heuristic(child)
+            if h2 == math.inf:
+                continue                  # provably no plan from s2
+            new_label = [g2, f2, True]
+            if front is None:
+                fronts[key] = [new_label]
+            else:
+                keep = [new_label]
+                for lab in front:
+                    if g2 <= lab[0] and f2 >= lab[1]:
+                        lab[2] = False    # the new label dominates it
+                    else:
+                        keep.append(lab)
+                fronts[key] = keep
+            heapq.heappush(heap, (g2 + h2, -g2, next(counter), new_label, child))
     return None
