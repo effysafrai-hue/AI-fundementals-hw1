@@ -651,3 +651,15 @@ At the end it prints a summary: how many maps, how many solvable / unsolvable, t
 ### What changes in the code
 Only `tests_local.py`: `random_game(rng)` and `test_step8`. `ex1.py` is **not** touched.
 If a mismatch appears, we first shrink the failing map by hand to understand it, then fix `ex1.py`.
+
+### Results (2026-12-01)
+
+| run | maps | solvable | unsolvable | result | time |
+|---|---|---|---|---|---|
+| default (`seed=2026`, in `py tests_local.py`) | 300 | 208 | 92 | all 4 checks pass | 0.8 s |
+| extra, `seed=1` | 10,000 | 6,557 | 3,443 | all 4 checks pass | 25.8 s |
+| extra, `seed=99` | 10,000 | 6,724 | 3,276 | all 4 checks pass | 25.2 s |
+
+20,300 random maps in total: every length equals the `h = 1` / no-dominance reference, every plan is legal,
+H2 never overestimates on any state of any optimal path, and the model agrees with the validator on every map.
+About 1/3 of the maps are unsolvable, so the "return `None`" path (and the H2 `inf` pruning) is well exercised too.

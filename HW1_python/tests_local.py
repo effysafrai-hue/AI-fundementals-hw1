@@ -540,6 +540,97 @@ def test_step7():
     print("step 7 (b): comp lengths identical to Step 6, all plans legal")
 
 
+def random_game(rng):
+    """A random small map using every feature of the game, with tight fluid."""
+    H, W = rng.randint(2, 5), rng.randint(2, 5)
+    grid = [['I' if rng.random() < 0.2 else 'P' for _ in range(W)] for _ in range(H)]
+    free = [(r, c) for r in range(H) for c in range(W) if grid[r][c] == 'P']
+    if not free:
+        grid[0][0] = 'P'
+        free = [(0, 0)]
+    D = rng.choice(free)
+    grid[D[0]][D[1]] = 'D'
+    start = rng.choice(free)                       # may be D itself
+    heights = [[rng.randint(0, 3) for _ in range(W)] for _ in range(H)]
+    others = [x for x in free if x != D]           # villains and caches never on D
+    others_set = set(others)
+
+    villains = {}
+    for v in range(rng.randint(0, 3)):
+        if not others:
+            break
+        path = [rng.choice(others)]
+        for _ in range(rng.randint(0, 3)):         # 1..4 cells, adjacent steps
+            r, c = path[-1]
+            nbrs = [(r + dr, c + dc) for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                    if (r + dr, c + dc) in others_set]
+            if not nbrs:
+                break
+            path.append(rng.choice(nbrs))
+        villains["V%d" % v] = path
+
+    caches = []
+    for loc in rng.sample(others, min(rng.randint(0, 2), len(others))):
+        caches.append({"location": loc, "refill_amount": rng.randint(1, 6),
+                       "cooldown": rng.randint(0, 3)})
+
+    max_fluid = rng.randint(3, 12)
+    fluid = rng.randint(0, max_fluid)
+    if rng.random() < 0.1:
+        fluid = max_fluid + rng.randint(1, 5)      # edge case: start above max
+    return {
+        "map": grid,
+        "heights": heights,
+        "spiderman": {"starting_location": start, "starting_web_fluid": fluid,
+                      "max_web_fluid": max_fluid, "swing_range": rng.randint(1, 3),
+                      "villain_damage": rng.randint(1, 4)},
+        "villains": villains,
+        "web_caches": caches,
+    }
+
+
+def test_step8(n_maps=300, seed=2026):
+    import search
+    import time
+    t0 = time.time()
+    solvable = unsolvable = 0
+    for i in range(n_maps):
+        # one independent rng per map, so map #i can be rebuilt alone: random_game(random.Random(seed * 1000003 + i))
+        game = random_game(random.Random(seed * 1000003 + i))
+        try:
+            _, _, plan_ref, _, _ = solve_counted(game, h_trivial, search_fn=astar_reference)
+            _, _, plan, _, _ = solve_counted(game)
+            len_ref = None if plan_ref is None else len(plan_ref)
+            length = None if plan is None else len(plan)
+            # 1. same length as the reference
+            assert len_ref == length, ("LENGTH DIFFERS", "reference:", len_ref, "ours:", length)
+            if plan is not None:
+                # 2. our plan is legal
+                ok, msg = validate(game, plan)
+                assert ok, ("ILLEGAL PLAN", msg, plan)
+                # 3. H2 admissible at every state on the reference's optimal path
+                q = ex1.SpiderManProblem(game)
+                s = q.initial
+                for j, a in enumerate(plan_ref):
+                    hv = q.h(search.Node(s))
+                    remaining = len(plan_ref) - j
+                    assert hv <= remaining, ("H2 OVERESTIMATES", "state:", s, "h:", hv,
+                                             "remaining:", remaining)
+                    s = q.result(s, a)
+                solvable += 1
+            else:
+                unsolvable += 1
+            # 4. model vs validator on this map
+            crosscheck(game, walks=10, length=20, rng=random.Random(i))
+        except AssertionError:
+            print("\nFAILED on map #%d (seed %d). Input:" % (i, seed))
+            print(game)
+            raise
+    print("step 8: %d random maps (%d solvable, %d unsolvable), all agree with the reference, "
+          "all plans legal, H2 admissible on the optimal paths  [%.1fs]"
+          % (n_maps, solvable, unsolvable, time.time() - t0))
+
+
 if __name__ == "__main__":
     test_step1()
     test_step2()
@@ -549,3 +640,4 @@ if __name__ == "__main__":
     test_step5()
     test_step6()
     test_step7()
+    test_step8()
