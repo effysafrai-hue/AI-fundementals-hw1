@@ -663,3 +663,175 @@ If a mismatch appears, we first shrink the failing map by hand to understand it,
 20,300 random maps in total: every length equals the `h = 1` / no-dominance reference, every plan is legal,
 H2 never overestimates on any state of any optimal path, and the model agrees with the validator on every map.
 About 1/3 of the maps are unsolvable, so the "return `None`" path (and the H2 `inf` pruning) is well exercised too.
+
+---
+
+## Step 9 – Competitive runs and profiling
+
+### Where we stand
+Correctness is now well established (Steps 3, 8). The remaining 25 points are **competitive**: the graders run
+larger hidden maps, and we are ranked on time (and must stay under 60 s, constructor included).
+
+Our only competitive data so far is the four `comp_problems`, and they are all easy for us now:
+C1–C3 run in about 0.02 s, C4 in about 0.15 s. That tells us almost nothing about where the limit is. So this step has three parts:
+**find hard maps, measure where the time goes, then fix only what the measurement shows.**
+
+### Part A – the official runner on `comp_problems`
+Run `check.solve_problems(comp_problems)` exactly as `check.py` would (constructor included, 60 s timeout),
+from a small local script. We do not edit `check.py`. This confirms the real end-to-end times and that the output format is accepted.
+
+### Part B – harder benchmark maps
+We build a few **larger and nastier** maps with a generator, in the spirit of C4 but scaled up, to find where our
+code starts to struggle. Each one stresses something different:
+
+| Benchmark | What it stresses |
+|---|---|
+| big open map (e.g. 80x80), long range | constructor: swing lists, BFS, breakpoint tables |
+| many villains with coprime path lengths | large `P` (e.g. 840): more distinct states, a big `dmg` table |
+| very tight fluid, many caches with long cooldowns | many refills and waits: the H2 gap that remains (C4 still has H2 = 30 vs 40) |
+| unsolvable large map | does `inf` pruning still end it quickly? |
+
+These maps have no known optimal length, so for each we check legality with `validate` and compare the length
+before and after every change (it must never change).
+
+### Part C – profiling (`cProfile`)
+Total time is roughly `(number of expanded nodes) x (time per node)` plus the constructor time.
+`cProfile` tells us which function the time actually goes to. Possible suspects (to be **confirmed by measurement**, not assumed):
+
+| Suspect | Why it might be slow |
+|---|---|
+| `_successors` | builds a new `cooldowns` tuple and several state tuples for every successor |
+| `search.Node(...)` | one Python object per *generated* successor, even if it is never popped |
+| `h` | a tuple key `(pos, f)` and a dict lookup per call |
+| dominance fronts | scanning the label list for every successor |
+| `heapq` | push/pop of 5-tuples |
+| constructor | breakpoint tables (one Bellman-Ford per cache) on large maps |
+
+Then we fix the top items only, one at a time, re-running Steps 1–8 after each change, so the results stay identical.
+
+### Possible bigger changes (only if Part B shows the search itself is the bottleneck)
+These cut the **number of nodes**, not the cost per node:
+- **cooldown-aware `G`**: in H2, account for the turns spent waiting for a cache to cool down,
+- **cooldown dominance**: A also dominates B if A's cooldowns are all `<=` B's (caches ready sooner),
+- **villain-aware bound**: account for damage that cannot be avoided.
+
+Each of these would get its own explanation and decision before any code.
+
+### What changes in the code
+- Parts A–C: only local scripts (`tests_local.py` or scratchpad), `ex1.py` untouched.
+- Fixes: `ex1.py`, one at a time, each listed here with its measured before/after numbers.
+
+### Results of Parts A–C (2026-12-01)
+
+The benchmarks live in `HW1_python/bench_local.py` (local only). Run: `py bench_local.py`.
+
+**Part A, the official runner** (`check.check_problem`, constructor included): C1 0.01 s, C2 0.01 s, C3 0.03 s, C4 0.11 s.
+Correct lengths, no format warnings.
+
+**Part B, hard maps** (first attempt: four maps had caches too far apart, so H2 proved them unsolvable at the root
+in 0.00 s; recalibrated with caches on a grid):
+
+| map | size | P | caches | h(root) | length | expanded | total time |
+|---|---|---|---|---|---|---|---|
+| c4_big_P | 50x50 | 5,040 | 4 | 29 | 37 | 3,955 | 0.07 s |
+| c4_tight | 50x50 | 198 | 8 | 33 | 43 | 16,885 | 0.25 s |
+| city80 | 80x80 | 7,480 | 16 | 38 | 40 | 123 | 0.10 s |
+| city80_tight | 80x80 | 7,480 | 16 | 70 | 70 | 123 | 0.09 s |
+| trap25 | 25x25 | 48 | 1 | 17 | None | 31,087 | 0.34 s |
+| **trap50** | 50x50 | 504 | 4 | 26 | None | **966,792** | **20.2 s** |
+
+All plans legal. What this shows:
+- A large `P` (5,040, 7,480) and 16 caches are **not** a problem: the constructor stays at about 0.1 s.
+- Solvable maps are fast, even tight ones, because H2 + dominance work well.
+- **The weak spot is `trap`**: an unsolvable map that H2 cannot see as unsolvable. The only tile next to D always holds a
+  villain whose damage is larger than any fluid. H2 ignores villains, so it thinks D is reachable, and A* must exhaust the
+  whole state space (positions x fluid x phase x cooldowns). On 50x50 that is close to 1 million nodes and 20 s, a third of
+  the limit, on our machine.
+
+**Part C, profile of trap50** (`py -m cProfile -s tottime bench_local.py trap50`; times are about 2x slower under the profiler):
+
+| function | own time | share | what it is |
+|---|---|---|---|
+| `astar_search` body | 15.8 s | 42% | per successor: key tuple, `fronts.get`, scanning the front, label list |
+| `_successors` | 7.2 s | 19% | per swing: `d.get(dst, 0)`, a new state tuple |
+| `dict.get` (all callers) | 6.4 s | 17% | 34 million calls: damage lookups in `_successors`, `fronts.get`, `h_memo.get` |
+| `heapq.heappop` | 3.2 s | 8% | 2.4 million pops |
+| `h` | 2.4 s | 6% | already cheap thanks to the memo |
+| `search.Node` | 0.3 s | 1% | creating Nodes is **not** a problem, so lazy Node creation is not needed |
+
+Two kinds of fix are possible:
+1. **Fewer nodes, a villain-aware H2.** In the trap, the guard villain never moves (a path of length 1, like the Vulture
+   in non-comp problem 5). Landing on its tile always costs its damage. If H2 adds, to every swing, the **minimum damage
+   over all phases** of the landing tile, H2 stays admissible (real damage is never below its minimum), and a tile whose
+   minimum damage is larger than `cap` becomes impossible to land on. That would turn trap50 into `h(root) = inf`, solved
+   in 0 s, and would strengthen H2 on any map with stationary villains.
+2. **Cheaper nodes, micro-optimizations** of the hot loops: `dst in d` instead of `d.get(dst, 0)` (an operator instead of a
+   method call), fewer temporary tuples, local variables for attributes. Expected gain maybe 1.3–1.5x on every map,
+   with no change to the results.
+
+**Decision (user, 2026-12-02):** do fix 1 (villain-aware H2), tested thoroughly. The deadline moved to Sunday 2026-12-06.
+
+### Fix 1 – villain-aware H2
+
+**The change.** In the constructor, compute once for every cell:
+```
+min_dmg(cell) = min over phases t = 0..P-1 of dmg[t][cell]
+```
+(0 for every cell that is not on a villain path). In the H2 tables (Step 6, Part 1) a swing into `q` now costs
+
+```
+k + climb + min_dmg(q)          instead of          k + climb
+```
+
+Nothing else changes: the model, A*, dominance and H1 are untouched. It is about 10 lines in the constructor.
+
+**Examples** (a one-row map `S . G D`, `swing_range = 1`, so Spider-Man must land on `G`; damage 100, `cap = 20`):
+
+| villains | damage on G per phase | min_dmg(G) | old H2 | new H2 | truth |
+|---|---|---|---|---|---|
+| one villain standing on G forever | 100, 100, ... | 100 | 4 | **inf** | impossible |
+| one villain walking G, X, G, X ... | 100, 0, 100, 0 ... | 0 | 4 | 4 | possible (land when it is away) |
+| A walks G, X and B walks X, G | 100, 100, ... | 100 | 4 | **inf** | impossible (always covered) |
+
+**Why it stays admissible.** A real swing into `q` at any turn costs `k + climb + dmg(that phase, q) >= k + climb + min_dmg(q)`.
+So every relaxed cost is still `<=` the real cost, and the relaxed problem is still easier than the real one.
+
+**Why it stays consistent.** The Step 6 argument is unchanged: for a swing `p -> q`, the fluid left is
+`f' = f - w - dmg <= f - (w + min_dmg(q))`, so the Bellman-Ford update still gives `T(p, f) <= 1 + T(q, f')`.
+
+**Cost.** Only the cells on villain paths need a `min` over the `P` phases (a few dozen cells x `P` <= 7,480): negligible.
+The per-node cost does not change, because the tables are built once.
+
+**What it does not fix.** Patrolling villains (`min_dmg = 0` on their tiles), so C4 is not expected to change.
+
+### How fix 1 is tested
+1. Unit test with the three examples in the table above (`inf` / `4` / `inf`; A* returns `None` / a plan / `None`).
+2. All the previous tests (Steps 1–8), unchanged. In particular `test_step6` (H1 <= H2 <= optimal, consistency
+   on every edge of the random walks) and `test_step8` (300 random maps against the `h = 1` reference).
+   About 1 in 4 random villains is stationary, so the new code path is exercised there.
+3. The big stress run again: 2 x 10,000 random maps.
+4. The benchmarks again: `trap50` should become `h(root) = inf`, and the other lengths must be identical.
+
+### Results of fix 1 (2026-12-02)
+
+| check | result |
+|---|---|
+| unit test, 3 examples | stationary: `inf` / `None`; walking: `h = 4`, length 5 (= reference); always covered: `inf` / `None` |
+| Steps 1–8 tests | all pass (491,406 model/validator comparisons; H2 consistent on 67,754 edges; 300 random maps) |
+| big stress run | 2 x 10,000 random maps: all lengths equal the `h = 1` reference, all plans legal, H2 admissible on every optimal path |
+| `comp_problems` (official runner) | C1–C4: lengths 16, 18, 18, 40 (unchanged), 0.02–0.28 s |
+
+Benchmarks, before -> after:
+
+| map | length | expanded before | expanded after | total time after |
+|---|---|---|---|---|
+| c4_big_P | 37 (same) | 3,955 | 3,955 | 0.10 s |
+| c4_tight | 43 (same) | 16,885 | 16,885 | 0.61 s |
+| city80 | 40 (same) | 123 | 123 | 0.24 s |
+| city80_tight | 70 (same) | 123 | 123 | 0.16 s |
+| trap25 | None | 31,087 | **0** | 0.01 s |
+| trap50 | None | 966,792 (20.2 s) | **0** | **0.09 s** |
+
+As expected: maps with only patrolling villains are unchanged; the trap maps are now proven unsolvable at the root.
+The constructor got slightly slower on maps with a large `P` (city80, P = 7,480: about +0.1 s for `min_dmg`), which is negligible.
+Timings vary by about 2x between runs on this laptop, so compare node counts, not milliseconds.

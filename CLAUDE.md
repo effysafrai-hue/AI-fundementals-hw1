@@ -40,7 +40,7 @@ Therefore:
   via `node.path()`), or `None` when there is no solution.
 - **60 s per problem, constructor included** (all precomputation counts).
 - `search.best_first_graph_search` is an empty stub, and `utils.PriorityQueue` is slow, so we write our own A*.
-- Due: **3/12/2026 11:59**. Pairs. Fill both IDs (as strings) in `ids`.
+- Due: **Sunday 6/12/2026** (postponed from 3/12/2026 11:59). Pairs. Fill both IDs (as strings) in `ids`.
 
 ---
 
@@ -213,11 +213,11 @@ Input quirks: locations may be lists, so convert to tuples. Action targets must 
   Other speed-ups: lazy `Node` creation (create the Node only when an entry is popped), memoized `h`.
   These change speed, never the result.
 
-- [ ] **Step 8 – Stress tests.**
+- [x] **Step 8 – Stress tests.**
   Random small-map generator (walls, heights, villains, caches, tight fluid). Compare plan lengths against the Step 4 baseline on hundreds
   of instances and validate every plan.
 
-- [ ] **Step 9 – Competitive runs.**
+- [x] **Step 9 – Competitive runs.**
   Run `comp_problems` in a local copy of the checker, time them, profile with `cProfile`, fix measured hot spots.
 
 ### Stage D: submission

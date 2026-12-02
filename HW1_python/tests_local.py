@@ -631,6 +631,43 @@ def test_step8(n_maps=300, seed=2026):
           % (n_maps, solvable, unsolvable, time.time() - t0))
 
 
+def test_step9_villain_aware():
+    """The three examples of explanation.md, Step 9, fix 1: map S . G D, range 1, damage 100, cap 20."""
+    import search
+
+    def game(villains):
+        return {"map": [['P', 'P', 'P', 'D']], "heights": [[0, 0, 0, 0]],
+                "spiderman": {"starting_location": (0, 0), "starting_web_fluid": 20,
+                              "max_web_fluid": 20, "swing_range": 1, "villain_damage": 100},
+                "villains": villains, "web_caches": []}
+
+    G, X = (0, 2), (0, 1)
+    cases = [
+        ("stationary on G", {"v": [G]}, math_inf(), None),
+        ("walking G, X", {"v": [G, X]}, 4, 5),
+        ("A: G,X  B: X,G (always covered)", {"a": [G, X], "b": [X, G]}, math_inf(), None),
+    ]
+    for name, villains, h_expected, len_expected in cases:
+        g = game(villains)
+        p = ex1.SpiderManProblem(g)
+        h_root = p.h(search.Node(p.initial))
+        _, _, plan, _, _ = solve_counted(g)
+        _, _, plan_ref, _, _ = solve_counted(g, h_trivial, search_fn=astar_reference)
+        length = None if plan is None else len(plan)
+        length_ref = None if plan_ref is None else len(plan_ref)
+        print("  %-34s h(root)=%-4s length=%s (reference %s)" % (name, h_root, length, length_ref))
+        assert h_root == h_expected, (name, h_root, h_expected)
+        assert length == len_expected == length_ref, (name, length, len_expected, length_ref)
+        if plan is not None:
+            assert validate(g, plan)[0], (name, plan)
+    print("step 9 (villain-aware H2): all three examples as expected")
+
+
+def math_inf():
+    import math
+    return math.inf
+
+
 if __name__ == "__main__":
     test_step1()
     test_step2()
@@ -641,3 +678,4 @@ if __name__ == "__main__":
     test_step6()
     test_step7()
     test_step8()
+    test_step9_villain_aware()

@@ -109,11 +109,17 @@ class SpiderManProblem(search.Problem):
         # ---- heuristic H2 (Step 6): fluid-aware, see explanation.md ----
         # cap = the most fluid Spider-Man can ever hold
         self.cap = max(self.max_fluid, sm["starting_web_fluid"])
-        # rev_w[q] = [(p, w)]: p can swing into q with fluid cost w
+        # min_dmg[q] = damage on q that no timing can avoid (min over all phases)
+        self.min_dmg = [0] * (H * W)
+        for cyc in cycles:
+            for cell in set(cyc):
+                if self.min_dmg[cell] == 0:
+                    self.min_dmg[cell] = min(d.get(cell, 0) for d in self.dmg)
+        # rev_w[q] = [(p, w)]: p can swing into q with fluid cost at least w
         rev_w = [[] for _ in range(H * W)]
         for p in range(H * W):
             for q, cost, _ in self.swings[p]:
-                rev_w[q].append((p, cost))
+                rev_w[q].append((p, cost + self.min_dmg[q]))
         # Part 1: breakpoint tables toward D and toward each cache
         if self.goal_cell is None:
             self.bp_D = [[] for _ in range(H * W)]
